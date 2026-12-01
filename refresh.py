@@ -1,4 +1,4 @@
-# VERSION 19 novembre 2026 (score de risque manuel lu depuis GoHighLevel ; plus d’échéance proche ; téléphone du client copiable ; plus d’échéance proche ni de RDV bilan ; vues en baisse seulement si jamais informé, appels et itinéraires en baisse) : liens client/fiche (téléphone, entreprise, portail), plusieurs fiches par client, faits positifs élargis
+# VERSION 1er décembre 2026 (feu « portail jamais ouvert » ; issues du Suivi CSM lues depuis GoHighLevel, aucun feu jaune avant 2,5 mois sauf client à risque ; score de risque ; plus d’échéance proche ; téléphone du client copiable ; plus d’échéance proche ni de RDV bilan ; vues en baisse seulement si jamais informé, appels et itinéraires en baisse) : liens client/fiche (téléphone, entreprise, portail), plusieurs fiches par client, faits positifs élargis
 # -*- coding: utf-8 -*-
 """Actualisation du dashboard Elite Média.
 
@@ -157,6 +157,47 @@ def fetch_reviews(api, today, days):
             break
         page += 1
     return out
+
+
+def fetch_portail(api):
+    """Accès au portail client de Local Nord : pour chaque fiche, un de ses accès s'est-il déjà connecté, et quand a-t-on invité le dernier ?
+    Renvoie None si la clé n'a pas le droit de lecture du portail (le feu « portail jamais ouvert » est alors simplement ignoré)."""
+    par_fiche, page = {}, 1
+    while True:
+        r = api.get("/portal/clients", {"per_page": 100, "page": page}, soft=True)
+        if r is None:
+            return None if page == 1 else par_fiche
+        for c in r.get("data") or []:
+            inv, last = c.get("invited_at"), c.get("last_login_at")
+            for l in c.get("listings") or []:
+                lid = l.get("listing_id")
+                if not lid:
+                    continue
+                p = par_fiche.setdefault(lid, {"inv": None, "co": False})
+                if last:
+                    p["co"] = True
+                if inv and (p["inv"] is None or inv > p["inv"]):
+                    p["inv"] = inv
+        if page >= ((r.get("pagination") or {}).get("total_pages") or 1) or page >= 60:
+            break
+        page += 1
+    return par_fiche
+
+
+def attach_portail(clients, par_fiche, today):
+    """c["pj"] = nombre de jours depuis la dernière invitation au portail, SEULEMENT si aucun accès de ce client ne s'est jamais connecté. Sinon None."""
+    n = 0
+    for c in clients:
+        c["pj"] = None
+        ids = [c.get("lnid")] + [i for i in (c.get("lnx") or []) if isinstance(i, str)]
+        info = [par_fiche[i] for i in ids if i and i in par_fiche]
+        if not info or any(p["co"] for p in info):
+            continue
+        inv = max((p["inv"] for p in info if p["inv"]), default=None)
+        if inv:
+            c["pj"] = (today - dt.date.fromisoformat(inv[:10])).days
+            n += 1
+    return n
 
 
 def fetch_all(api, today, limit=None, review_days=170, prev=None):
@@ -569,6 +610,41 @@ def clients_from_ghl(opps, stages, field_ids, fiches, now):
         # score de risque posé à la main sur la fiche GoHighLevel (champ « Score de risque » : Faible, Moyen, Élevé) : facultatif, absent = 0
         rk_txt = str(val("Score de risque") or "").lower()
         rk = 2 if re.search(r"élev|elev|haut|fort", rk_txt) else (1 if re.search(r"moy", rk_txt) else 0)
+        # ---- SUIVI CSM : issues remplies par les CSM à chaque rendez-vous (section « Suivi CSM » de la fiche GoHighLevel) ----
+        def _n(t):
+            return re.sub(r"\s+", " ", str(t or "")).strip().lower()
+
+        def _issue(t):
+            t = _n(t)
+            if not t or "à remplir" in t:
+                return None
+            if "veut arr" in t:
+                return "stop"
+            if "déçu" in t or "decu" in t:
+                return "decu"
+            if "absent" in t:
+                return "absent"
+            if "bloqu" in t:
+                return "bloque"
+            if "attend" in t:                                           # « Content, attend des résultats »
+                return "attend"
+            if "content" in t or "tout est en place" in t:
+                return "content"
+            return None
+        iss, iss_src = None, None
+        for nom_ch in ("Issue du dernier RDV", "Issue du point 12 mois", "Issue du point 9 mois", "Issue du point 6 mois", "Issue du point 3 mois", "Issue du RDV de gestion", "Issue de l'onboarding"):
+            k_ = _issue(val(nom_ch))                                     # la plus récente d’abord : la dernière issue connue fait foi
+            if k_:
+                iss, iss_src = k_, nom_ch
+                break
+        tc = _n(val("Issue de l'appel churn"))
+        ic = "part" if ("il part" in tc or "ghost" in tc) else ("reste" if ("il reste" in tc or "reste avec" in tc) else ("indecis" if ("décid" in tc or "décalé" in tc) else None))
+        tf = _n(val("Issue fin de pack"))
+        fp = "arrete" if ("arrête" in tf or "pas payé" in tf) else None
+        ra = 1 if _n(val("Client à risque ?")) == "oui" else 0
+        csm_nom = str(val("CSM du RDV") or "").strip()
+        csm_nom = "" if "à remplir" in csm_nom.lower() else csm_nom
+        cv = 1 if (csm_nom and not iss) else 0                           # le CSM a mis son nom mais pas l’issue : à relancer
         ia_fields = {}                                                 # messages écrits par l’IA (champs GoHighLevel facultatifs : absents = on garde le message calculé)
         ia_msg_v = str(val("Message CSM (auto)") or "").strip()
         ia_inf_v = str(val("Message CSM - Infos") or "").strip()
@@ -595,7 +671,7 @@ def clients_from_ghl(opps, stages, field_ids, fiches, now):
             "val": o.get("monetaryValue") or None,
             "wa_c": wa_c, "wa_d": wa_d, "wa_t": wa_t,
             "cid": o.get("contactId") or None, "pf": pf_list, "pfp": pf_per, "_stale": is_stale,
-            "rk": rk,
+            "rk": rk, "iss": iss, "iss_src": iss_src, "ic": ic, "fp": fp, "ra": ra, "cv": cv, "csm": csm_nom or None,
             "tel": (str((o.get("contact") or {}).get("phone") or "").strip() or None),                 # téléphone du client, affiché à côté de son nom (copie en un clic)
         })
     # --- un même client ne doit apparaître qu'une fois : on garde son dossier le mieux suivi (pas dormant, puis le plus récemment mis à jour)
@@ -760,7 +836,7 @@ def load_previous(pw, today):
 
 # =========================================================================== comptes et rôles
 SETUP_RE = re.compile(r"SET UP GMB|Set up GMB|Appel Onboarding|Relance after|CLOSING", re.I)
-SENSITIVE = ("sat", "no_rep", "ct_j", "dm_j", "maj_j", "nt_j", "wa_c", "wa_d", "wa_t", "pf", "pfp", "ia_msg", "ia_diag", "ia_note", "ia_inf", "ia_j", "tel", "rk")           # infos de churn : réservées à l'admin et au CSM
+SENSITIVE = ("sat", "no_rep", "ct_j", "dm_j", "maj_j", "nt_j", "wa_c", "wa_d", "wa_t", "pf", "pfp", "ia_msg", "ia_diag", "ia_note", "ia_inf", "ia_j", "tel", "rk", "iss", "iss_src", "ic", "fp", "ra", "cv", "csm", "pj")           # infos de churn : réservées à l'admin et au CSM
 ROLES = {
     "admin": {"tabs": ["today", "clients", "setup", "renew", "overview", "sectors", "compare", "week", "rank", "reports", "table", "accounts"],
               "reports": ["client", "week", "dir"], "first": "today"},
@@ -918,18 +994,22 @@ def client_features(pack, clients, today, last_full):
             "ch": round(chv, 3) if chv is not None else None, "f": 1 if f else 0, "v": c.get("val"),
             "wa": c.get("wa_c"), "wd": c.get("wa_d"),
             "ac": c.get("ac"), "gi": 1 if (c.get("ginf") or (f and f.get("ch"))) else 0,
-            "rk": c.get("rk") or 0,
+            "rk": c.get("rk") or 0, "iss": c.get("iss"), "ic": c.get("ic"), "fp": c.get("fp"), "ra": c.get("ra") or 0, "cv": c.get("cv") or 0, "pj": c.get("pj"),
         })
     return out
 
 
 def feu_of(ft, W=DEF_W):
     e, age, sigs, pts, flag = ft.get("e") or "", ft.get("a") or 0, [], 0, False
+    wts = {}
+    if ft.get("ic") == "part":                                            # départ confirmé à l’appel churn (« Il part », « Impayé ghost ») : le client sort du dashboard
+        return "vert", []
 
     def add(k, w):
         nonlocal pts
         if w > 0:
             sigs.append(k)
+            wts[k] = w
             pts += w
     if ft.get("s") == 2:
         add("flag", W["flag"]); flag = True
@@ -969,6 +1049,36 @@ def feu_of(ft, W=DEF_W):
     # « demande en attente » (ATTE) et « paiement échoué » (PAIE) ne comptent plus : l’équipe voit déjà les messages, le recouvrement s’occupe des paiements
     if ft.get("dm") is not None and ft["dm"] >= 30:
         add("silence", W["sil"])
+    # ---- SUIVI CSM : ce que les CSM ont noté aux rendez-vous (issues GoHighLevel) ----
+    iss, ic, fp = ft.get("iss"), ft.get("ic"), ft.get("fp")
+    retenu = ic == "reste"                                                # retenu à l’appel churn : un ancien « veut arrêter » ne compte plus
+    if iss == "stop" and not retenu:
+        add("csm_stop", 4)
+        flag = True                                                       # ROUGE : le client a dit vouloir arrêter
+    elif iss == "decu":
+        add("csm_decu", 2)
+    elif iss == "absent":
+        add("csm_abs", 2)
+    elif iss == "bloque":
+        add("csm_blq", 2)
+    elif iss == "attend":
+        add("csm_att", 2)
+    if fp == "arrete":
+        add("csm_fin", 4)
+        flag = True                                                       # ROUGE : fin de pack, il arrête ou n’a pas payé
+    if ic == "indecis":
+        add("csm_dec", 2)
+    if ft.get("ra"):
+        add("ra", 2)
+    if ft.get("cv"):
+        add("csm_vide", 2)
+    if ft.get("pj") is not None and 14 <= ft["pj"] <= 90:                 # invité au portail depuis 14 à 90 jours et jamais connecté (idée de Carla, demande d’Émilie du 01/12) ; au-delà, la relance n’a pas pris
+        add("portail", 2)
+    # Client de moins de 2,5 mois : Jade lui écrit déjà chaque mois, donc aucun feu jaune, SAUF si un CSM l’a noté à risque. Les rouges restent.
+    if ft.get("a") is not None and ft["a"] < 2.5:
+        garde = {"flag", "wa_resil", "wa_remb", "csm_stop", "csm_fin", "csm_decu", "csm_abs", "csm_blq", "csm_att", "csm_dec", "csm_vide", "ra", "portail"}
+        sigs[:] = [k for k in sigs if k in garde]
+        pts = sum(wts[k] for k in sigs)
     # ROUGE = vrai risque de churn uniquement (demande d’arrêt, remboursement ou prélèvement contesté, « risque de churn » noté). Les autres signaux, même nombreux, donnent au plus du jaune.
     return ("rouge" if flag else ("jaune" if pts >= W["thr_j"] else "vert")), sigs
 
@@ -1234,6 +1344,17 @@ def main():
         pass
     except Exception as e:
         print("google_informes.json ignoré :", str(e)[:100], flush=True)
+    try:
+        par_fiche = fetch_portail(api)
+        if par_fiche is None:
+            print("Accès au portail illisibles (la clé LN_KEY n'a peut-être pas le droit « portal:read ») : le feu « portail jamais ouvert » est ignoré.", flush=True)
+        else:
+            n_p = attach_portail(pack["clients"], par_fiche, today)
+            print(f"Portail : {n_p} clients n'ont jamais ouvert leur portail ({sum(1 for c in pack['clients'] if (c.get('pj') or 0) >= 14)} invités depuis 14 jours ou plus).", flush=True)
+    except SystemExit:
+        raise
+    except Exception as e:
+        print("Portail ignoré :", str(e)[:100], flush=True)
     try:
         compute_facts(pack)
     except Exception as e:
