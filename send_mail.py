@@ -25,7 +25,7 @@ from email.utils import formataddr
 import refresh
 
 SIG = "L’équipe Elite Média"
-PRIO = ["wa_resil", "wa_atte", "wa_paie", "wa_remb", "wa_decu", "flag", "nrep", "silence", "ech2", "ech1", "rdv", "act", "chute", "vues", "avis", "maj60", "sat", "win"]
+PRIO = ["csm_stop", "csm_fin", "wa_resil", "csm_dec", "ra", "csm_att", "csm_decu", "csm_blq", "portail", "csm_abs", "csm_vide", "wa_atte", "wa_paie", "wa_remb", "wa_decu", "flag", "nrep", "silence", "ech2", "ech1", "rdv", "act", "chute", "vues", "avis", "maj60", "sat", "win"]
 WKEY = {"wa_resil": "war", "wa_remb": "wam", "wa_decu": "wad", "wa_atte": "att", "wa_paie": "pai", "silence": "sil"}
 FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
@@ -257,10 +257,20 @@ def reason_text(key, ft):
         "avis": f"{ft.get('lo')} avis négatif(s) récent(s)",
         "maj60": f"Aucune mise à jour du dossier depuis {ft.get('j')} jours",
         "win": f"Abonnement mensuel au mois {round(ft.get('a') or 0)}",
+        "csm_stop": "Veut arrêter (noté au RDV)",
+        "csm_fin": "Fin de pack : arrête ou n’a pas payé",
+        "csm_decu": "Déçu, il reste (noté au RDV)",
+        "csm_abs": "Absent au RDV",
+        "csm_blq": "Onboarding bloqué",
+        "csm_att": "Content, attend des résultats",
+        "csm_dec": "Rétention en attente (appel churn : pas décidé ou décalé)",
+        "ra": "Client à risque (noté au RDV)",
+        "csm_vide": "Issue du RDV non remplie",
+        "portail": f"Portail jamais ouvert (invité depuis {ft.get('pj')} j)",
     }.get(key, key)
 
 
-CALL_KEYS = ("wa_resil", "wa_remb", "flag")      # cas rouges (vrais risques de churn) : un brief d'appel, pas de message écrit
+CALL_KEYS = ("wa_resil", "wa_remb", "flag", "csm_stop", "csm_fin")      # cas rouges (vrais risques de churn) : un brief d'appel, pas de message écrit
 DROP_KEYS = ("chute", "vues")
 
 
@@ -442,6 +452,8 @@ def compose(c, key, pos, kind, wd=None, why="", f=None, sigs=()):
             "wa_resil": "Le client a parlé d’arrêter ou de mettre en pause : appelez avant de répondre par écrit. Écoutez d’abord la raison, sans insister. S’il demande une confirmation écrite de sa résiliation, prévenez la direction : c’est à traiter à part.",
             "wa_remb": "Vérifiez sa facturation avant d’appeler, puis expliquez simplement ce qui a été prélevé et pourquoi.",
             "wa_decu": "Reconnaissez sa déception, puis partez de ses résultats concrets plutôt que de promesses.",
+            "csm_stop": "Le CSM a noté « veut arrêter » à un rendez-vous : appelez avant toute chose, écoutez la raison, sans insister ni proposer de remise sans accord.",
+            "csm_fin": "Fin de pack : il arrête ou n’a pas payé. Vérifiez d’abord la facturation, puis appelez pour comprendre.",
         }.get(key, "Prenez de ses nouvelles, écoutez ses freins (budget, temps, résultats), puis proposez la suite adaptée."))
         ph = phase_of(c)[0]
         if pos and ph in ("resultats", "bilan"):
@@ -451,6 +463,10 @@ def compose(c, key, pos, kind, wd=None, why="", f=None, sigs=()):
         if k.get("chg") is not None and k.get("sm") is not None and k["chg"] <= k["sm"] - 10:
             par.append("Sa baisse est plus forte que celle du secteur : cherchez la cause (site, horaires, avis, catégorie) avant d’appeler.")
         return par
+    if key in ("csm_vide", "csm_dec", "csm_abs"):                          # tâches internes : aucun message au client
+        return ["Pas de message écrit : " + {"csm_vide": "l’issue du RDV est à remplir par le CSM.", "csm_dec": "la décision de rétention est en attente.", "csm_abs": "le RDV est à replanifier par l’équipe."}[key]]
+    if key == "portail":                                                  # relance du portail (demande d’Émilie) : message court, avec le lien et une seule question
+        return [hello, "Nous avons vu que vous ne vous êtes pas encore connecté à votre portail 🙂", "C’est là que vous suivez vos résultats et que vous pouvez nous envoyer vos photos : https://portail.elitemedias.fr", "Avez-vous besoin d’aide, ou est-ce juste un manque de temps ?", SIG]
     if key == "wa_paie":
         return [hello, "Un petit message pour vous prévenir que votre dernier prélèvement n’a pas pu passer. Ça arrive souvent (carte expirée, plafond, changement de banque) et ce n’est rien de grave.",
                 "Il suffit de vérifier votre moyen de paiement (carte à jour, plafond disponible) : le prélèvement repassera ensuite normalement, sans autre démarche de votre part.", SIG]
