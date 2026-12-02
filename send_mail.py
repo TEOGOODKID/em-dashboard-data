@@ -138,9 +138,20 @@ def _coupe(p, maxlen=260, cible=220):
     return out
 
 
-def ia_msg(c):
-    """Message écrit par l’IA et encore frais (7 jours) : il remplace le message calculé."""
+# Raisons NOUVELLES (Suivi CSM, portail) : un message de l’IA écrit AVANT, pour un autre critère, ne doit pas s’afficher à leur place.
+_CRIT_NEUF = {"portail": "portail", "ra": "rassur|risque|attend", "csm_att": "rassur|risque|attend", "csm_stop": "arr[eê]t|r[eé]sil|churn|fin de pack",
+              "csm_fin": "arr[eê]t|r[eé]sil|churn|fin de pack", "csm_decu": "d[eé][cç]u", "csm_blq": "bloqu|onboarding",
+              "csm_abs": "absent|r[eé]tention|issue|pas de message", "csm_dec": "absent|r[eé]tention|issue|pas de message", "csm_vide": "absent|r[eé]tention|issue|pas de message"}
+
+
+def ia_msg(c, key=None):
+    """Message écrit par l’IA et encore frais (7 jours) : il remplace le message calculé, sauf s’il a été écrit pour un autre critère que la raison nouvelle du client."""
     if c.get("ia_msg") and c.get("ia_j") is not None and c["ia_j"] <= 7:
+        pat = _CRIT_NEUF.get(key)
+        if pat:
+            parts = str(c.get("ia_inf") or "").split("|")
+            if not re.search(pat, (parts[1] if len(parts) > 1 else "").lower()):
+                return None
         return paragraphes(c["ia_msg"])
     return None
 
@@ -530,7 +541,7 @@ def build(pack, today, last_full, mode=""):
 
     def box(r, bg, border):
         f = fiches.get(r["c"].get("lnid")) if r["c"].get("lnid") else None
-        msg = ia_msg(r["c"]) or compose(r["c"], r["key"], r["pos"], r["kind"], r["ft"].get("wd"), reason_text(r["key"], r["ft"]), f, r["sigs"])
+        msg = ia_msg(r["c"], r["key"]) or compose(r["c"], r["key"], r["pos"], r["kind"], r["ft"].get("wd"), reason_text(r["key"], r["ft"]), f, r["sigs"])
         note = ia_note(r["c"]) or pour_toi(r["c"], f, r["key"], reason_text(r["key"], r["ft"]), r["sigs"], today)
         body = "<br><br>".join(esc(p).replace("\n", "<br>") for p in msg)
         s = f'<div style="font-size:10px;font-weight:700;color:#566070;letter-spacing:.04em;margin-bottom:4px">{box_label(msg)}</div><div style="font-size:13px;line-height:1.5;background:#ffffff;border:1px solid {border};border-radius:8px;padding:10px 12px">{body}</div>'
@@ -581,7 +592,7 @@ def build(pack, today, last_full, mode=""):
             for r in lst:
                 t.append(f"* {r['c'].get('nom')} : " + " ; ".join(reason_text(k, r['ft']) for k in sorted(r['sigs'], key=lambda k: PRIO.index(k) if k in PRIO else 99)[:3]))
                 f_ = fiches.get(r["c"].get("lnid")) if r["c"].get("lnid") else None
-                t += ["  " + ligne for p in (ia_msg(r["c"]) or compose(r["c"], r["key"], r["pos"], r["kind"], r["ft"].get("wd"), reason_text(r["key"], r["ft"]), f_, r["sigs"])) for ligne in (*str(p).split("\n"), "")]
+                t += ["  " + ligne for p in (ia_msg(r["c"], r["key"]) or compose(r["c"], r["key"], r["pos"], r["kind"], r["ft"].get("wd"), reason_text(r["key"], r["ft"]), f_, r["sigs"])) for ligne in (*str(p).split("\n"), "")]
                 t += ["  POUR TOI (interne) :"] + ["   - " + x for x in (ia_note(r["c"]) or pour_toi(r["c"], f_, r["key"], reason_text(r["key"], r["ft"]), r["sigs"], today))] + [""]
     # liste complète pour la routine des messages (noms et raisons seulement, tous les clients rouges et jaunes, dans l'ordre du dashboard)
     t += ["LISTE COMPLÈTE (pour la routine)", "-" * 32]
