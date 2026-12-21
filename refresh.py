@@ -812,6 +812,7 @@ def decrypt_pack(blob, passphrase):
 def load_previous(pw, today):
     """Fiches de la veille (pour le mode léger). Le lundi, ou si introuvable : None = actualisation complète."""
     load_previous.clients = []
+    load_previous.sites = None
     if os.environ.get("FORCE_FULL") or today.weekday() == 0:
         print("Mode COMPLET (lundi ou demandé).", flush=True); return None
     try:
@@ -828,6 +829,7 @@ def load_previous(pw, today):
         old = decrypt_pack(blob, pw)
         prev = {f["id"]: f for f in old["fiches"]}
         load_previous.clients = old.get("clients") or []
+        load_previous.sites = old.get("sites")
         print(f"Mode LÉGER : {len(prev)} fiches reprises de la veille pour score, réseaux, photos et publications.", flush=True)
         return prev
     except Exception as e:
@@ -838,11 +840,12 @@ def load_previous(pw, today):
 SETUP_RE = re.compile(r"SET UP GMB|Set up GMB|Appel Onboarding|Relance after|CLOSING", re.I)
 SENSITIVE = ("sat", "no_rep", "ct_j", "dm_j", "maj_j", "nt_j", "wa_c", "wa_d", "wa_t", "pf", "pfp", "ia_msg", "ia_diag", "ia_note", "ia_inf", "ia_j", "tel", "rk", "iss", "iss_src", "ic", "fp", "ra", "cv", "csm", "pj")           # infos de churn : réservées à l'admin et au CSM
 ROLES = {
-    "admin": {"tabs": ["today", "clients", "setup", "renew", "overview", "sectors", "compare", "week", "rank", "reports", "table", "accounts"],
+    "admin": {"tabs": ["today", "clients", "setup", "renew", "web", "overview", "sectors", "compare", "week", "rank", "reports", "table", "accounts"],
               "reports": ["client", "week", "dir"], "first": "today"},
-    "csm":   {"tabs": ["today", "clients", "reports", "table"], "reports": ["client", "week"], "first": "today"},
+    "csm":   {"tabs": ["today", "clients", "web", "reports", "table"], "reports": ["client", "week"], "first": "today"},
     "gmb":   {"tabs": ["setup", "overview", "sectors", "compare", "week", "rank", "reports", "table"], "reports": ["client"], "first": "setup"},
-    "sales": {"tabs": ["renew", "overview", "sectors", "compare", "rank", "reports", "table"], "reports": ["client"], "first": "renew"},
+    "sales": {"tabs": ["renew", "web", "overview", "sectors", "compare", "rank", "reports", "table"], "reports": ["client"], "first": "renew"},
+    "web":   {"tabs": ["web"], "reports": [], "first": "web"},      # compte « sites web » (Virginie) : uniquement la page Sites web, aucun client
 }
 
 
@@ -854,6 +857,8 @@ def clients_for(user, role, clients):
     """Les clients que ce compte a le droit de recevoir (le filtrage se fait ici, avant le chiffrement)."""
     def strip(c):
         return {k: v for k, v in c.items() if k not in SENSITIVE}
+    if role == "web":
+        return []
     if role == "admin":
         return clients
     if role == "gmb":
@@ -896,7 +901,7 @@ def write_user_files(pack, raw_users, out_dir):
         if uid in seen:
             sys.exit(f"EM_USERS : identifiant en double « {uid} ».")
         if role not in ROLES:
-            sys.exit(f"EM_USERS : rôle inconnu « {role} » pour {uid} (admin, csm, gmb, sales).")
+            sys.exit(f"EM_USERS : rôle inconnu « {role} » pour {uid} (admin, csm, gmb, sales, web).")
         if len(pw) < 10:
             sys.exit(f"EM_USERS : mot de passe trop court pour {uid} (10 caractères minimum).")
         seen.add(uid)
@@ -905,6 +910,8 @@ def write_user_files(pack, raw_users, out_dir):
         sub["team"] = team
         if tokens.get(uid):
             sub["traite_token"] = str(tokens[uid])          # chiffré avec le mot de passe de cette personne : elle n'a plus de code à saisir
+        if "web" not in ROLES[role]["tabs"]:
+            sub.pop("sites", None)
         if role != "admin":
             sub.pop("calib", None)
             sub.pop("stale", None)
@@ -1386,6 +1393,21 @@ def main():
             print(f"Historique des feux : {pack['calib']['days']} jour(s), {pack['calib']['departures']} départ(s) observé(s), {pack['calib']['mature']} relevé(s) mûr(s).", flush=True)
     except Exception as e:
         print("ATTENTION : historique des feux ignoré :", str(e)[:150], flush=True)
+    gtok = (os.environ.get("GOOGLE_TOKEN") or "").strip()
+    if gtok:
+        try:
+            import sites as sites_mod
+            pack["sites"] = sites_mod.fetch_and_build(gtok)
+            c_ = {}
+            for r_ in pack["sites"]["sites"]:
+                c_[r_["couleur"]] = c_.get(r_["couleur"], 0) + 1
+            print(f"Sites web : {len(pack['sites']['sites'])} sites lus chez Virginie (données du {pack['sites']['maj']}) : {c_}.", flush=True)
+        except Exception as e:
+            print("ATTENTION : lecture des sites web impossible, données de la veille conservées :", str(e)[:200], flush=True)
+            pack["sites"] = getattr(load_previous, "sites", None)
+    else:
+        print("GOOGLE_TOKEN absent : page « Sites web » non actualisée (données de la veille conservées).", flush=True)
+        pack["sites"] = getattr(load_previous, "sites", None)
     blob = encrypt_pack(pack, pw)
     os.makedirs(out_dir, exist_ok=True)
     open(os.path.join(out_dir, "data.txt"), "w", encoding="ascii").write(blob)
