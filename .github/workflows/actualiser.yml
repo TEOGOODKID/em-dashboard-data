@@ -49,6 +49,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      # Accès en lecture seule aux fichiers de Virginie (page « Sites web »). Sans clé : GitHub se présente à Google avec un badge temporaire.
+      # Si cette étape échoue, le dashboard continue de s'actualiser et garde les données « Sites web » de la veille.
+      - name: Se connecter à Google (lecture seule)
+        id: gauth
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/742678948649/locations/global/workloadIdentityPools/github/providers/github-actions
+          service_account: dashboard-lecteur@dashboard-elite-media.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/drive.readonly
+          create_credentials_file: false
       - name: Récupérer les données, calculer et chiffrer
         env:
           LN_KEY: ${{ secrets.LN_KEY }}
@@ -57,6 +69,7 @@ jobs:
           GHL_LOCATION_ID: ${{ secrets.GHL_LOCATION_ID }}
           EM_USERS: ${{ secrets.EM_USERS }}
           TRAITE_TOKENS: ${{ secrets.TRAITE_TOKENS }}
+          GOOGLE_TOKEN: ${{ steps.gauth.outputs.access_token }}
           PREV_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data.txt
           FORCE_FULL: ${{ github.event.inputs.complet }}
         run: python refresh.py
