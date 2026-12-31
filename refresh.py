@@ -1397,7 +1397,7 @@ def main():
     if gtok:
         try:
             import sites as sites_mod
-            pack["sites"] = sites_mod.fetch_and_build(gtok)
+            pack["sites"] = sites_mod.fetch_and_build(gtok, pack)
             c_ = {}
             for r_ in pack["sites"]["sites"]:
                 c_[r_["couleur"]] = c_.get(r_["couleur"], 0) + 1
